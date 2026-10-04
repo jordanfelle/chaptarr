@@ -152,6 +152,8 @@ namespace NzbDrone.Core.Books
             PagedBookResource GetBooksPaged(int offset, int pageSize, string sortKey, string sortDirection, bool includeUnmonitored, string mediaType, bool? downloaded, bool? monitored, bool? missing = null, bool? wanted = null, bool? library = null) => GetBooksPaged(offset, pageSize, sortKey, sortDirection, includeUnmonitored, mediaType, downloaded);
             List<int> GetBookIds(bool includeUnmonitored = false, string mediaType = null, bool? downloaded = null, bool? monitored = null, bool? missing = null, bool? wanted = null, bool? library = null) => throw new NotImplementedException();
             List<int> GetLibraryBookIds(IEnumerable<int> bookIds = null) => throw new NotImplementedException();
+            List<AuthorBookCount> GetBookshelfAuthorCounts(BookMediaType mediaType) => throw new NotImplementedException();
+            List<Book> GetBooksForBookshelf(IEnumerable<int> authorIds, BookMediaType mediaType) => throw new NotImplementedException();
         }
 
     public interface IWantedEditionCopyFinder
@@ -2351,6 +2353,67 @@ namespace NzbDrone.Core.Books
             // With dual-instance architecture, just return the filtered books
             _logger.Debug("[DISPLAY-DEBUG] Returning {0} books for display", allBooks.Count);
             return allBooks;
+        }
+
+        public List<AuthorBookCount> GetBookshelfAuthorCounts(BookMediaType mediaType)
+        {
+            if (!HasRootFolderForMediaType(mediaType))
+            {
+                return new List<AuthorBookCount>();
+            }
+
+            return _bookRepository.GetBookCountsByAuthor(mediaType);
+        }
+
+        public List<Book> GetBooksForBookshelf(IEnumerable<int> authorIds, BookMediaType mediaType)
+        {
+            if (!HasRootFolderForMediaType(mediaType))
+            {
+                return new List<Book>();
+            }
+
+            var books = _bookRepository.GetBooksByAuthorIds(authorIds, mediaType);
+            if (!books.Any())
+            {
+                return books;
+            }
+
+            // Same lean shape as the general book list: monitored editions only, no files.
+            var bookIds = books.Select(b => b.Id).ToList();
+            var monitoredEditions = _editionService.GetEditionsByBook(bookIds)
+                .Where(e => e.Monitored)
+                .ToList();
+            var editionsByBook = monitoredEditions
+                .GroupBy(e => e.BookId)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            foreach (var book in books)
+            {
+                book.BookFiles = new List<BookFile>();
+
+                if (editionsByBook.TryGetValue(book.Id, out var bookEditions))
+                {
+                    foreach (var edition in bookEditions)
+                    {
+                        edition.BookFiles = null;
+                    }
+
+                    book.Editions = bookEditions;
+                }
+                else
+                {
+                    book.Editions = new List<Edition>();
+                }
+            }
+
+            return books;
+        }
+
+        private bool HasRootFolderForMediaType(BookMediaType mediaType)
+        {
+            var folderType = mediaType == BookMediaType.Audiobook ? FolderType.Audiobook : FolderType.Ebook;
+
+            return _rootFolderService.All().Any(root => RootFolderDefaultResolver.IsCompatibleRootFolder(root, folderType));
         }
 
         public List<Book> GetBooksByBaseId(string baseBookId)
